@@ -96,6 +96,7 @@ WM_USER             equ 0400h
 
 ; Win16 control messages are WM_USER based
 EM_LIMITTEXT        equ WM_USER+21
+EM_SETSEL           equ WM_USER+1
 LB_ADDSTRING        equ WM_USER+1
 LB_INSERTSTRING     equ WM_USER+2
 LB_DELETESTRING     equ WM_USER+3

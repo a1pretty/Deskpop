@@ -41,6 +41,16 @@ GPLEN   equ 80
 IDC_FTITLE  equ 130
 IDC_FCMD    equ 131
 IDC_FBROWSE equ 132
+IDC_BHEIGHT equ 140
+IDC_BWIDTH  equ 141
+IDC_BAUTO   equ 142
+MINH    equ 12                  ; bar height limits (pixels)
+MAXH    equ 120
+MINW    equ 200                 ; narrowest bar
+IMBASE  equ 3000h               ; ids in the right-click item menu
+WH_MSGFILTER equ -1
+MSGF_MENU equ 2
+WM_CANCELMODE equ 001Fh
 
 B_MENU  equ 0
 B_T0    equ 1                   ; titles 1 .. MAXT
@@ -89,6 +99,7 @@ IDC_RUNBROWSE   equ 121
         times 16 db 0                   ; reserved for Windows (instance data)
 
 hot:            dw -1
+swallow:        dw -1               ; title whose menu a click just closed
 lastMin:        dw -1
 
 names:          dw sz_Menu, sz_File, sz_Edit, sz_View, sz_Tools
@@ -117,6 +128,27 @@ STR fv_add,         "&Add to Favourites...,!addfav"
 STR fv_org,         "&Organise Favourites...,!editfav"
 STR bi_addfav,      "addfav"
 STR bi_editfav,     "editfav"
+STR bi_barsize,     "barsize"
+STR sz_three,       "3"
+STR sz_BarHeight,   "BarHeight"
+STR sz_BarWidth,    "BarWidth"
+STR sz_BARSIZE,     "BARSIZE"
+STR sz_edit,        "!edit"
+STR mg_size,        "Bar &Size...,!barsize"
+STR mg_grp2,        "&Groups>Groups"
+STR fv_imp,         "&Import from Program Manager...,!importgroups"
+STR bi_import,      "importgroups"
+STR sz_four,        "4"
+STR fmt_gsec,       "Group: %s"
+STR sz_bar1,        "|"
+STR sz_barmin,      "|min"
+STR sz_run,         "&Run"
+STR sz_copyto,      "&Copy to"
+STR sz_moveto,      "&Move to"
+STR sz_delete,      "&Delete"
+STR fmt_delask,     'Delete "%s" from this menu?'
+STR sz_impAsk,      "Replace the menus in Groups with Program Manager's groups as they are now?", 10, 10, "Changes you made to those menus will be lost."
+STR fmt_imported,   "%d groups were imported from Program Manager."
 showCmd:        dw SW_SHOWNORMAL
 edStart:        dw sz_Menu
 STR sz_mv1,         "Move to Desktop &1"
@@ -174,6 +206,7 @@ builtins:
         dw bi_desk3, B_desk3, bi_tasklist, B_tasklist, bi_exit, B_exit
         dw bi_restart, B_restart, bi_exitwin, B_exitwin, bi_about, B_about
         dw bi_addfav, B_addfav, bi_editfav, B_editfav
+        dw bi_barsize, B_barsize, bi_import, B_import
         dw 0
 
 ; default menus: section, items..., "" ; ... ; "" (end)
@@ -189,6 +222,7 @@ defaults:
         db "-", 0
         db "&Run...,!run", 0
         db "&Edit Menus...,!edit", 0
+        db "Bar &Size...,!barsize", 0
         db "-", 0
         db "&About DeskPop,!about", 0
         db "E&xit DeskPop,!exit", 0
@@ -250,7 +284,7 @@ lastSep:    resw 1
 grpPath:    resb MAXGRP*GPLEN
 grpN:       resw 1
 grpKeys:    resb 512
-grpHdr:     resb 32
+grpHdr:     resb 34
 grpItem:    resb 24
 grpWord:    resw 1
 gname:      resb 40
@@ -264,6 +298,23 @@ gpos:       resw 1
 ofs:        resb OFS_SIZE
 favLine:    resb LINELEN
 insLine:    resb LINELEN
+barHset:    resw 1
+barWset:    resw 1
+sizeDlg:    resw 1
+swTime:     resw 1
+selId:      resw 1                  ; menu item under the mouse
+rcId:       resw 1                  ; item that was right-clicked
+hook:       resd 1
+lpHook:     resd 1
+imSec:      resb SECLEN
+imItem:     resw 1
+imLine:     resb LINELEN
+tgtSec:     resb 56
+gsec:       resb 56
+gnp:        resw 1
+gmin:       resw 1
+impLine:    resb 256
+ptbuf:      resw 2
 winMenu:    resw 1
 winStyle:   resw 1
 tblk:                               ; titles now on the bar
@@ -414,7 +465,7 @@ WriteDefaults:
         api KERNEL, WritePrivateProfileString
         pushp sz_Settings
         pushp sz_Version
-        pushp sz_two
+        pushp sz_three
         pushp ini
         api KERNEL, WritePrivateProfileString
         pop di
@@ -437,9 +488,16 @@ LoadSettings:
         push 1
         pushp ini
         api KERNEL, GetPrivateProfileInt
-        cmp ax, 2
+        cmp ax, 4
         jae .v
+        mov [tmpi], ax
+        cmp ax, 2
+        jae .m3
         call Migrate
+.m3:    cmp word [tmpi], 3
+        jae .m4
+        call Migrate3
+.m4:    call Migrate4                   ; copy Program Manager's groups in
 .v:     mov word [secHas], 0
         mov si, 1
 .l:     mov bx, si
@@ -470,6 +528,18 @@ LoadSettings:
         pushp ini
         api KERNEL, GetPrivateProfileInt
         mov [moveMenus], ax
+        pushp sz_Settings
+        pushp sz_BarHeight
+        push 0
+        pushp ini
+        api KERNEL, GetPrivateProfileInt
+        mov [barHset], ax
+        pushp sz_Settings
+        pushp sz_BarWidth
+        push 0
+        pushp ini
+        api KERNEL, GetPrivateProfileInt
+        mov [barWset], ax
         pushp sz_Settings
         pushp sz_KeepMenuFor
         pushp sz_empty
@@ -1650,6 +1720,65 @@ B_addfav:
         mov ax, FavDlgProc
         jmp DoDialog
 
+B_barsize:
+        mov bx, sz_BARSIZE
+        mov ax, SizeDlgProc
+        jmp DoDialog
+
+; ApplySize: re-lay out the bar after BarHeight / BarWidth changed
+ApplySize:
+        call Layout
+        call LayoutTitles
+        push word [hwndBar]
+        push 0
+        push 0
+        push 0
+        push word [cx_]
+        push word [barH]
+        push SWP_NOZORDER|SWP_NOACTIVATE
+        api USER, SetWindowPos
+        push word [hwndBar]
+        push 0
+        push 0
+        push 1
+        api USER, InvalidateRect
+        call UpdateApp                  ; windows move below a taller bar
+        ret
+
+; SaveInt: BX = key, AX = value -> [Settings] in DESKPOP.INI
+SaveInt:
+        push bx
+        mov bx, keybuf
+        call itoa
+        pop bx
+        pushp sz_Settings
+        pushp bx
+        pushp keybuf
+        pushp ini
+        api KERNEL, WritePrivateProfileString
+        ret
+
+B_import:
+        push word [hwndBar]
+        pushp sz_impAsk
+        pushp sz_class
+        push MB_YESNO|MB_ICONQUESTION
+        api USER, MessageBox
+        cmp ax, IDYES
+        jne .r
+        call ImportGroups
+        push ax
+        pushp fmt_imported
+        pushp favLine
+        api USER, _wsprintf
+        add sp, 10
+        push word [hwndBar]
+        pushp favLine
+        pushp sz_class
+        push MB_OK|MB_ICONINFORMATION
+        api USER, MessageBox
+.r:     ret
+
 B_editfav:
         mov word [edStart], sz_Favourites
         jmp EditMenus
@@ -1744,7 +1873,61 @@ Execute:
         call trim
         call DoBuiltin
         jmp .r
-.l:     call Launch
+.l:     call Extras
+        call Launch
+        mov word [showCmd], SW_SHOWNORMAL
+.r:     pop si
+        ret
+
+; Extras: SI = "command|directory|min" -> SI = command; changes to the
+; directory and sets the window state if they are given
+Extras:
+        mov bx, si
+.f:     mov al, [bx]
+        or al, al
+        jz .r
+        cmp al, '|'
+        je .p
+        inc bx
+        jmp .f
+.p:     mov byte [bx], 0
+        push si
+        lea si, [bx+1]
+        mov bx, si
+.g:     mov al, [bx]
+        or al, al
+        jz .gd
+        cmp al, '|'
+        je .gp
+        inc bx
+        jmp .g
+.gp:    mov byte [bx], 0
+        mov al, [bx+1]
+        and al, 0DFh
+        cmp al, 'M'
+        jne .gd
+        mov word [showCmd], SW_SHOWMINNOACTIVE
+.gd:    call ChDir
+        pop si
+        call trim
+.r:     ret
+
+; ChDir: SI = directory (may be empty) -> current drive and directory
+ChDir:
+        push si
+        call trim
+        cmp byte [si], 0
+        je .r
+        cmp byte [si+1], ':'
+        jne .cd
+        mov dl, [si]
+        and dl, 0DFh
+        sub dl, 'A'
+        mov ah, 0Eh
+        int 21h
+.cd:    mov dx, si
+        mov ah, 3Bh
+        int 21h
 .r:     pop si
         ret
 
@@ -1949,7 +2132,7 @@ ReadStrAt:
 ; ItemOffset: AX = item number -> AX = where its data is (0 = none)
 ItemOffset:
         shl ax, 1
-        add ax, 32
+        add ax, 34                      ; table of item offsets
         push di
         mov di, grpWord
         mov cx, 2
@@ -1977,11 +2160,11 @@ OpenGroup:
         mov [ghf], ax
         push di
         xor ax, ax
-        mov di, grpHdr
-        mov cx, 32
+        mov di, grpHdr                  ; header up to the item count
+        mov cx, 34
         call ReadAt
         pop di
-        cmp ax, 32
+        cmp ax, 34
         jne .bad
         cmp word [grpHdr], 'PM'
         jne .bad
@@ -2016,7 +2199,7 @@ BuildGroup:
         mov di, ax
         mov word [gcnt], 0
         xor si, si
-.l:     cmp si, [grpHdr+30]             ; number of item slots
+.l:     cmp si, [grpHdr+32]             ; number of item slots
         jae .ld
         cmp si, 128
         jae .ld
@@ -2148,6 +2331,8 @@ RunGroupItem:
         push si
         push di
         mov byte [line], 0
+        mov byte [gdir], 0
+        mov word [gmin], 0
         sub ax, GRPBASE
         mov si, ax
         and si, 127                     ; item
@@ -2172,63 +2357,351 @@ RunGroupItem:
         mov di, line
         mov cx, LINELEN
         call ReadStrAt
+        call ItemExtras
+.close: push word [ghf]
+        api KERNEL, _lclose
+        cmp byte [line], 0
+        je .r
+        cmp word [gmin], 0
+        je .nm
+        mov word [showCmd], SW_SHOWMINNOACTIVE
+.nm:    mov si, gdir
+        call ChDir
+        mov si, line
+        call trim
+        call Launch
+.r:     mov word [showCmd], SW_SHOWNORMAL
+        pop di
+        pop si
+        ret
+
+; ItemExtras: SI = item number in the open group file -> gdir = its
+; working directory, gmin = 1 if it runs minimised (the "tags" at the end
+; of a .GRP file)
+ItemExtras:
         mov byte [gdir], 0
-        mov ax, [grpHdr+6]              ; extra data ("tags") follow here
+        mov word [gmin], 0
+        mov ax, [grpHdr+6]
         mov [gpos], ax
         mov word [gcnt], 0
 .t:     inc word [gcnt]
         cmp word [gcnt], 1000
-        ja .close
+        ja .r
         mov ax, [gpos]
+        push di
         mov di, gtag
         mov cx, 6
         call ReadAt
+        pop di
         cmp ax, 6
-        jne .close
+        jne .r
         mov ax, [gtag]
         cmp ax, 0FFFFh
-        je .close
+        je .r
         cmp [gtag+2], si
         jne .tn
         cmp ax, 8101h                   ; working directory
         jne .t2
         mov ax, [gpos]
         add ax, 6
+        push di
         mov di, gdir
         mov cx, 80
         call ReadStrAt
+        pop di
         jmp .tn
 .t2:    cmp ax, 8103h                   ; run minimised
         jne .tn
-        mov word [showCmd], SW_SHOWMINNOACTIVE
+        mov word [gmin], 1
 .tn:    mov ax, [gtag+4]
         cmp ax, 6
-        jb .close
+        jb .r
         add [gpos], ax
-        jc .close
+        jc .r
         jmp .t
-.close: push word [ghf]
-        api KERNEL, _lclose
-        cmp byte [line], 0
-        je .r
+.r:     ret
+
+; Clean: SI = text -> SI = the text without characters that mean something
+; in a menu line ( , > * | [ ] ) and without spaces at either end
+Clean:
+        mov bx, si
+.l:     mov al, [bx]
+        or al, al
+        jz .t
+        cmp al, ','
+        je .s
+        cmp al, '>'
+        je .s
+        cmp al, '*'
+        je .s
+        cmp al, '|'
+        je .s
+        cmp al, '['
+        je .s
+        cmp al, ']'
+        jne .n
+.s:     mov byte [bx], ' '
+.n:     inc bx
+        jmp .l
+.t:     call trim
+        ret
+
+; ImportGroups -> AX = number of groups.  Copies every Program Manager
+; group into DESKPOP.INI: a [Group: name] section with its programs, and
+; a line for it in [Groups].  Program Manager's files are only read.
+ImportGroups:
+        push si
+        push di
+        push bp
+        mov bp, sp
+        sub sp, 6                       ; groups @-2, items @-4, key @-6
+        mov word [bp-2], 0
+        pushp sz_GroupsSec              ; group keys in PROGMAN.INI
+        push 0
+        push 0
+        pushp sz_empty
+        pushp grpKeys
+        push 512
+        pushp sz_progini
+        api KERNEL, GetPrivateProfileString
+        pushp sz_GroupsSec              ; start [Groups] afresh
+        push 0
+        push 0
+        push 0
+        push 0
+        pushp ini
+        api KERNEL, WritePrivateProfileString
+        mov si, grpKeys
+.k:     cmp byte [si], 0
+        je .done
+        mov [bp-6], si
+        pushp sz_GroupsSec
+        pushp si
+        pushp sz_empty
+        pushp grpPath
+        push GPLEN
+        pushp sz_progini
+        api KERNEL, GetPrivateProfileString
+        or ax, ax
+        jz .nk
+        mov word [gg], 0
+        call OpenGroup
+        cmp ax, HFILE_ERROR
+        je .nk
+        mov ax, [grpHdr+22]             ; group name
+        mov di, gname
+        mov cx, 40
+        call ReadStrAt
+        mov si, gname
+        call Clean
+        cmp byte [si], 0
+        jne .gn
+        mov word [gname], '?'
+        mov si, gname
+.gn:    mov [gnp], si
+        pushp si
+        pushp fmt_gsec
+        pushp gsec
+        api USER, _wsprintf
+        add sp, 12
+        pushp gsec                      ; start its section afresh
+        push 0
+        push 0
+        push 0
+        push 0
+        pushp ini
+        api KERNEL, WritePrivateProfileString
+        mov word [bp-4], 0
+        xor di, di
+.i:     cmp di, [grpHdr+32]
+        jae .id
+        cmp di, 128
+        jae .id
+        mov ax, di
+        call ItemOffset
+        or ax, ax
+        jz .in
+        push di
+        mov di, grpItem
+        mov cx, 24
+        call ReadAt
+        pop di
+        cmp ax, 24
+        jne .in
+        mov ax, [grpItem+18]            ; name
+        push di
+        mov di, edTitle
+        mov cx, 48
+        call ReadStrAt
+        pop di
+        mov ax, [grpItem+20]            ; command line
+        push di
+        mov di, line
+        mov cx, LINELEN
+        call ReadStrAt
+        pop di
+        mov si, edTitle
+        call Clean
+        mov [edT], si
+        cmp byte [si], 0
+        je .in
+        mov si, line
+        call trim
+        mov [edC], si
+        cmp byte [si], 0
+        je .in
+        mov si, di
+        call ItemExtras
+        pushp [edC]                     ; "Name,command|directory|min"
+        pushp [edT]
+        pushp fmt_cmd
+        pushp impLine
+        api USER, _wsprintf
+        add sp, 16
         mov si, gdir
         call trim
+        mov [edC], si
         cmp byte [si], 0
-        je .go
-        cmp byte [si+1], ':'
-        jne .cd
-        mov dl, [si]                    ; drive
-        and dl, 0DFh
-        sub dl, 'A'
-        mov ah, 0Eh
-        int 21h
-.cd:    mov dx, si                      ; directory
-        mov ah, 3Bh
-        int 21h
-.go:    mov si, line
+        jne .x
+        cmp word [gmin], 0
+        je .w
+.x:     pushp impLine
+        pushp sz_bar1
+        api KERNEL, lstrcat
+        pushp impLine
+        pushp [edC]
+        api KERNEL, lstrcat
+        cmp word [gmin], 0
+        je .w
+        pushp impLine
+        pushp sz_barmin
+        api KERNEL, lstrcat
+.w:     inc word [bp-4]
+        mov ax, [bp-4]
+        mov bx, gsec
+        mov si, impLine
+        call WriteItem
+.in:    inc di
+        jmp .i
+.id:    push word [ghf]
+        api KERNEL, _lclose
+        inc word [bp-2]                 ; "Name>Group: Name" in [Groups]
+        pushp gsec
+        pushp [gnp]
+        pushp fmt_sub
+        pushp impLine
+        api USER, _wsprintf
+        add sp, 16
+        mov ax, [bp-2]
+        mov bx, sz_GroupsSec
+        mov si, impLine
+        call WriteItem
+.nk:    mov si, [bp-6]
+        call skipstr
+        jmp .k
+.done:  mov ax, [bp-2]
+        inc ax
+        mov bx, sz_GroupsSec
+        mov si, sz_dash
+        call WriteItem
+        mov ax, [bp-2]
+        add ax, 2
+        mov bx, sz_GroupsSec
+        mov si, fv_imp
+        call WriteItem
+        mov ax, [bp-2]
+        mov sp, bp
+        pop bp
+        pop di
+        pop si
+        ret
+
+; Migrate4: Menu > Groups becomes DeskPop's own copy of the groups
+Migrate4:
+        push si
+        push di
+        mov di, 1
+.l:     mov bx, sz_Menu
+        mov ax, di
+        push di
+        mov di, insLine
+        mov cx, LINELEN
+        call ReadItem
+        pop di
+        or ax, ax
+        jz .imp
+        mov si, insLine
+        call split
+        or bx, bx
+        jz .n
+        cmp byte [bx], '>'
+        jne .n
+        lea si, [bx+1]
         call trim
-        call Launch
-.r:     mov word [showCmd], SW_SHOWNORMAL
+        pushp si
+        pushp sz_groups
+        api USER, lstrcmpi
+        or ax, ax
+        jnz .n
+        mov bx, sz_Menu                 ; "&Groups>!groups" -> "&Groups>Groups"
+        mov ax, di
+        mov si, mg_grp2
+        call WriteItem
+        jmp .imp
+.n:     inc di
+        cmp di, MAXITEM
+        jbe .l
+.imp:   call ImportGroups
+        pushp sz_Settings
+        pushp sz_Version
+        pushp sz_four
+        pushp ini
+        api KERNEL, WritePrivateProfileString
+        pop di
+        pop si
+        ret
+
+; DeleteLine: BX = section, AX = item number.  Later items move up.
+DeleteLine:
+        push si
+        push di
+        push bp
+        mov bp, sp
+        sub sp, 6
+        mov [bp-2], bx
+        mov [bp-4], ax
+        call CountItems
+        mov [bp-6], ax
+        mov di, [bp-4]
+.l:     cmp di, [bp-6]
+        jge .del
+        mov bx, [bp-2]
+        mov ax, di
+        inc ax
+        push di
+        mov di, insLine
+        mov cx, LINELEN
+        call ReadItem
+        pop di
+        mov bx, [bp-2]
+        mov ax, di
+        mov si, insLine
+        call WriteItem
+        inc di
+        jmp .l
+.del:   mov ax, [bp-6]                  ; remove the last key
+        or ax, ax
+        jz .r
+        mov bx, keybuf
+        call itoa
+        pushp [bp-2]
+        pushp keybuf
+        push 0
+        push 0
+        pushp ini
+        api KERNEL, WritePrivateProfileString
+.r:     mov sp, bp
+        pop bp
         pop di
         pop si
         ret
@@ -2349,6 +2822,78 @@ Migrate:
 .v:     pushp sz_Settings
         pushp sz_Version
         pushp sz_two
+        pushp ini
+        api KERNEL, WritePrivateProfileString
+        pop si
+        ret
+
+; FindCmd: BX = section, SI = command -> AX = number of the item that
+; runs it, 0 if none
+FindCmd:
+        push si
+        push di
+        push bp
+        mov bp, sp
+        sub sp, 2
+        mov [bp-2], bx
+        mov di, 1
+.l:     mov bx, [bp-2]
+        mov ax, di
+        push di
+        mov di, insLine
+        mov cx, LINELEN
+        call ReadItem
+        pop di
+        or ax, ax
+        jz .no
+        push si
+        mov si, insLine
+        call split
+        pop si
+        or bx, bx
+        jz .n
+        cmp byte [bx], ','
+        jne .n
+        push si
+        lea ax, [bx+1]
+        mov si, ax
+        call trim
+        mov ax, si
+        pop si
+        pushp ax
+        pushp si
+        api USER, lstrcmpi
+        or ax, ax
+        jz .yes
+.n:     inc di
+        cmp di, MAXITEM
+        jbe .l
+.no:    xor ax, ax
+        jmp .r
+.yes:   mov ax, di
+.r:     mov sp, bp
+        pop bp
+        pop di
+        pop si
+        ret
+
+; Migrate3: menus from before Bar Size get it, under Edit Menus
+Migrate3:
+        push si
+        mov bx, sz_Menu
+        mov si, sz_edit
+        call FindCmd
+        or ax, ax
+        jnz .at
+        mov bx, sz_Menu
+        call CountItems
+.at:    inc ax
+        mov bx, sz_Menu
+        mov si, mg_size
+        call InsertLine
+        pushp sz_Settings
+        pushp sz_Version
+        pushp sz_three
         pushp ini
         api KERNEL, WritePrivateProfileString
         pop si
@@ -2563,8 +3108,13 @@ OnCommand:
 .o2:    cmp ax, GRPBASE
         jb .o3
         cmp ax, GRPBASE+MAXGRP*128
-        jae .r
+        jae .o4
         jmp RunGroupItem
+.o4:    cmp ax, IMBASE
+        jb .r
+        cmp ax, IMBASE+256
+        jae .r
+        jmp ItemCommand
 .o3:    cmp ax, IDBASE
         jb .r
         cmp ax, IDBASE+MAXSEC*128
@@ -2872,6 +3422,38 @@ PeekPending:
         jmp .l
 .r:     ret
 
+; AfterTrack: AX = bar item whose menu just closed.  If it closed because
+; the mouse was pressed on that same title, remember it: that click must
+; only close the menu, not open it again.
+AfterTrack:
+        mov word [swallow], -1
+        or ax, ax
+        js .r
+        push ax
+        push 1                          ; VK_LBUTTON
+        api USER, GetAsyncKeyState
+        pop bx
+        test ah, 80h
+        jz .r
+        push bx
+        pushp ptbuf
+        api USER, GetCursorPos
+        pop bx
+        push bx
+        shl bx, 3
+        add bx, rc
+        pushp bx
+        push word [ptbuf+2]
+        push word [ptbuf]
+        api USER, PtInRect
+        pop bx
+        or ax, ax
+        jz .r
+        mov [swallow], bx
+        api USER, GetTickCount
+        mov [swTime], ax
+.r:     ret
+
 ; SetHot: AX = item to highlight (-1 none)
 SetHot:
         cmp ax, [hot]
@@ -2917,6 +3499,9 @@ TrackSection:
         mov ax, [ts_hot]
         call SetHot
         call WaitButtons
+        mov word [selId], 0
+        mov word [rcId], 0
+        call HookOn                     ; watch for right-clicks on items
         push si
         push word [ts_flags]
         push word [ts_x]
@@ -2926,12 +3511,355 @@ TrackSection:
         push 0
         push 0
         api USER, TrackPopupMenu
+        call HookOff
+        mov ax, [ts_hot]
+        call AfterTrack
         push si
         api USER, DestroyMenu
         mov ax, -1
         call SetHot
         call PeekPending
-        mov word [secN], 0
+        mov ax, [rcId]                  ; an item was right-clicked
+        or ax, ax
+        jz .n
+        call ItemMenu
+.n:     mov word [secN], 0
+        pop si
+        ret
+
+; HookOn / HookOff: while a DeskPop menu is open, a message filter hook
+; sees the mouse messages of the menu, so a right-click can be caught
+HookOn:
+        mov ax, [lpHook]
+        or ax, [lpHook+2]
+        jz .r
+        api KERNEL, GetCurrentTask
+        push WH_MSGFILTER
+        push word [lpHook+2]
+        push word [lpHook]
+        push word [hInst]
+        push ax
+        api USER, SetWindowsHookEx
+        mov [hook], ax
+        mov [hook+2], dx
+.r:     ret
+
+HookOff:
+        mov ax, [hook]
+        or ax, [hook+2]
+        jz .r
+        push word [hook+2]
+        push word [hook]
+        api USER, UnhookWindowsHookEx
+        mov word [hook], 0
+        mov word [hook+2], 0
+.r:     ret
+
+; TrackSel: AX = item id, DX = flags from WM_MENUSELECT -> selId
+TrackSel:
+        mov word [selId], 0
+        test dx, MF_POPUP|MF_SEPARATOR
+        jnz .r
+        cmp ax, IDBASE
+        jb .r
+        cmp ax, IDBASE+MAXSEC*128
+        jae .r
+        mov [selId], ax
+.r:     ret
+
+; AddSep: SI = menu -> a separator at the end
+AddSep:
+        push si
+        push MF_SEPARATOR
+        push 0
+        push 0
+        push 0
+        api USER, AppendMenu
+        ret
+
+; AddSub: SI = menu, AX = submenu (0 = none: greyed), BX = text
+AddSub:
+        or ax, ax
+        jz .g
+        push si
+        push MF_POPUP
+        push ax
+        pushp bx
+        api USER, AppendMenu
+        ret
+.g:     push si
+        push MF_STRING|MF_GRAYED
+        push 0
+        pushp bx
+        api USER, AppendMenu
+        ret
+
+; BuildTargets: AX = first id -> AX = pop-up listing the groups in
+; [Groups] (the item's own group greyed), 0 if there are none
+BuildTargets:
+        push si
+        push di
+        push bp
+        mov bp, sp
+        sub sp, 6                       ; base @-2, menu @-4, k @-6
+        mov [bp-2], ax
+        api USER, CreatePopupMenu
+        or ax, ax
+        jz .r0
+        mov [bp-4], ax
+        mov word [bp-6], 1
+        xor di, di
+.l:     cmp word [bp-6], MAXITEM
+        jg .d
+        mov bx, sz_GroupsSec
+        mov ax, [bp-6]
+        push di
+        mov di, insLine
+        mov cx, LINELEN
+        call ReadItem
+        pop di
+        or ax, ax
+        jz .d
+        mov si, insLine
+        call split
+        or bx, bx
+        jz .n
+        cmp byte [bx], '>'
+        jne .n
+        mov byte [bx], 0
+        lea si, [bx+1]
+        call trim
+        pushp si
+        pushp imSec
+        api USER, lstrcmpi
+        mov dx, MF_STRING
+        or ax, ax
+        jnz .e
+        mov dx, MF_STRING|MF_GRAYED
+.e:     mov ax, [bp-2]
+        add ax, [bp-6]
+        push word [bp-4]
+        push dx
+        push ax
+        pushp insLine
+        api USER, AppendMenu
+        inc di
+.n:     inc word [bp-6]
+        jmp .l
+.d:     or di, di
+        jnz .ok
+        push word [bp-4]
+        api USER, DestroyMenu
+.r0:    xor ax, ax
+        jmp .r
+.ok:    mov ax, [bp-4]
+.r:     mov sp, bp
+        pop bp
+        pop di
+        pop si
+        ret
+
+; ItemMenu: AX = id of a right-clicked menu item -> Run, Add to Favourites,
+; Copy to, Move to, Delete
+ItemMenu:
+        push si
+        push di
+        sub ax, IDBASE
+        mov di, ax
+        and di, 127
+        mov cl, 7
+        shr ax, cl
+        cmp ax, [secN]
+        jae .r
+        mov [imItem], di
+        imul si, ax, SECLEN
+        add si, secs
+        mov di, imSec
+        mov cx, SECLEN
+        call strcpyn
+        mov bx, imSec
+        mov ax, [imItem]
+        mov di, imLine
+        mov cx, LINELEN
+        call ReadItem
+        or ax, ax
+        jz .r
+        api USER, CreatePopupMenu
+        or ax, ax
+        jz .r
+        mov si, ax
+        mov dx, MF_STRING
+        mov ax, IMBASE
+        mov bx, sz_run
+        call AddItem
+        pushp imSec
+        pushp sz_Favourites
+        api USER, lstrcmpi
+        mov dx, MF_STRING
+        or ax, ax
+        jnz .f
+        mov dx, MF_STRING|MF_GRAYED     ; already a favourite
+.f:     mov ax, IMBASE+1
+        mov bx, sz_addtofav
+        call AddItem
+        call AddSep
+        mov ax, IMBASE+16
+        call BuildTargets
+        mov bx, sz_copyto
+        call AddSub
+        mov ax, IMBASE+128
+        call BuildTargets
+        mov bx, sz_moveto
+        call AddSub
+        call AddSep
+        mov dx, MF_STRING
+        mov ax, IMBASE+2
+        mov bx, sz_delete
+        call AddItem
+        call WaitButtons
+        pushp ptbuf
+        api USER, GetCursorPos
+        push si
+        push TPM_LEFTALIGN|TPM_RIGHTBUTTON
+        push word [ptbuf]
+        push word [ptbuf+2]
+        push 0
+        push word [hwndBar]
+        push 0
+        push 0
+        api USER, TrackPopupMenu
+        push si
+        api USER, DestroyMenu
+        call PeekPending
+.r:     pop di
+        pop si
+        ret
+
+; GetTarget: AX = item number in [Groups] -> tgtSec = that group's
+; section, AX = 1 (0 if it is not a group)
+GetTarget:
+        push si
+        push di
+        mov bx, sz_GroupsSec
+        mov di, insLine
+        mov cx, LINELEN
+        call ReadItem
+        or ax, ax
+        jz .no
+        mov si, insLine
+        call split
+        or bx, bx
+        jz .no
+        cmp byte [bx], '>'
+        jne .no
+        lea si, [bx+1]
+        call trim
+        cmp byte [si], 0
+        je .no
+        mov di, tgtSec
+        mov cx, 56
+        call strcpyn
+        mov ax, 1
+        jmp .r
+.no:    xor ax, ax
+.r:     pop di
+        pop si
+        ret
+
+; CopyToTarget: the right-clicked line goes to the end of tgtSec
+CopyToTarget:
+        push si
+        mov bx, tgtSec
+        call CountItems
+        cmp ax, MAXITEM
+        jae .r
+        inc ax
+        mov bx, tgtSec
+        mov si, imLine
+        call WriteItem
+.r:     pop si
+        ret
+
+; ItemCommand: AX = id chosen in the item menu
+ItemCommand:
+        push si
+        push di
+        sub ax, IMBASE
+        mov di, ax
+        push di
+        mov si, imLine
+        mov di, edTmp
+        mov cx, LINELEN
+        call strcpyn
+        pop di
+        mov si, edTmp
+        call split                      ; BX = the ',' or '>' (or 0)
+        cmp di, 0
+        jne .c1
+        or bx, bx                       ; Run
+        jz .r
+        cmp byte [bx], ','
+        jne .r
+        lea si, [bx+1]
+        call Execute
+        jmp .r
+.c1:    cmp di, 1
+        jne .c2
+        or bx, bx                       ; Add to Favourites
+        jz .r
+        cmp byte [bx], ','
+        jne .r
+        mov byte [bx], 0
+        lea si, [bx+1]
+        call trim
+        mov [edC], si
+        mov si, edTmp
+        call trim
+        mov [edT], si
+        call AddFav
+        jmp .r
+.c2:    cmp di, 2
+        jne .c3
+        or bx, bx                       ; Delete, after asking
+        jz .dq
+        mov byte [bx], 0
+.dq:    pushp edTmp
+        pushp fmt_delask
+        pushp favLine
+        api USER, _wsprintf
+        add sp, 12
+        push word [hwndBar]
+        pushp favLine
+        pushp sz_class
+        push MB_YESNO|MB_ICONQUESTION
+        api USER, MessageBox
+        cmp ax, IDYES
+        jne .r
+        mov bx, imSec
+        mov ax, [imItem]
+        call DeleteLine
+        jmp .r
+.c3:    cmp di, 16
+        jb .r
+        cmp di, 128
+        jae .mv
+        mov ax, di                      ; Copy to
+        sub ax, 16
+        call GetTarget
+        or ax, ax
+        jz .r
+        call CopyToTarget
+        jmp .r
+.mv:    mov ax, di                      ; Move to
+        sub ax, 128
+        call GetTarget
+        or ax, ax
+        jz .r
+        call CopyToTarget
+        mov bx, imSec
+        mov ax, [imItem]
+        call DeleteLine
+.r:     pop di
         pop si
         ret
 
@@ -2990,6 +3918,9 @@ TrackMirror:
         push 0
         push 0
         api USER, TrackPopupMenu
+        mov ax, di
+        inc ax
+        call AfterTrack
         push si                         ; tell it the menu closed
         push WM_MENUSELECT
         push 0
@@ -3077,9 +4008,21 @@ Layout:
         push SM_CXSCREEN
         api USER, GetSystemMetrics
         mov [cx_], ax
-        mov ax, [tm+TM_HEIGHT]
+        mov bx, [barWset]               ; BarWidth= (0 = whole screen)
+        cmp bx, MINW
+        jb .wa
+        cmp bx, ax
+        jae .wa
+        mov [cx_], bx
+.wa:    mov ax, [tm+TM_HEIGHT]
         add ax, 8
-        mov [barH], ax
+        mov bx, [barHset]               ; BarHeight= (0 = fit the text)
+        cmp bx, MINH
+        jb .ha
+        cmp bx, MAXH
+        ja .ha
+        mov ax, bx
+.ha:    mov [barH], ax
         mov bx, ax                      ; desk buttons: 1.5 x bar height
         shl ax, 1
         add ax, bx
@@ -3458,7 +4401,15 @@ OnClick:
         jnz .hit
         inc si
         jmp .f
-.hit:   mov bx, si
+.hit:   mov ax, -1                      ; second click on an open menu's
+        xchg ax, [swallow]              ; title only closes it
+        cmp ax, si
+        jne .open
+        api USER, GetTickCount
+        sub ax, [swTime]
+        cmp ax, 1000
+        jb .r
+.open:  mov bx, si
         shl bx, 3
         mov ax, [rc+bx]
         mov [ts_x], ax
@@ -3686,7 +4637,13 @@ BarProc:
         cmp ax, WM_DRAWITEM
         jne .8
 .m:     cmp word [mirror], 0
-        je .def
+        jne .fwd
+        cmp A_MSG, WM_MENUSELECT        ; our own menu: note the item
+        jne .def                        ; under the mouse
+        mov ax, A_WPARAM
+        mov dx, A_LPLO
+        call TrackSel
+        jmp .def
 .fwd:   push word [mirror]
         push A_MSG
         push A_WPARAM
@@ -3838,6 +4795,147 @@ AppProc:
         mov word [si+2], 0
         pop ax
         pop dx
+.ret:   CBEXIT 10
+
+; Message filter hook, installed only while a DeskPop menu is open.
+; A right-click on a menu item closes the menu and remembers the item;
+; TrackSection then shows the item menu.
+MsgFilterProc:
+        CBENTRY
+        cmp word [bp+12], MSGF_MENU     ; code
+        jne .next
+        cmp word [selId], 0
+        je .next
+        les bx, [bp+6]                  ; far pointer to the MSG
+        mov ax, [es:bx+2]
+        cmp ax, WM_RBUTTONDOWN
+        je .eat
+        cmp ax, WM_RBUTTONUP
+        jne .next
+        mov ax, [selId]
+        mov [rcId], ax
+        push word [hwndBar]             ; ends the menu
+        push WM_CANCELMODE
+        push 0
+        push 0
+        push 0
+        api USER, SendMessage
+.eat:   mov ax, 1
+        xor dx, dx
+        jmp .ret
+.next:  push word [hook+2]
+        push word [hook]
+        push word [bp+12]
+        push word [bp+10]
+        push word [bp+8]
+        push word [bp+6]
+        api USER, CallNextHookEx
+.ret:   CBEXIT 8
+
+SizeDlgProc:
+        CBENTRY
+        mov ax, A_HWND
+        mov [sizeDlg], ax
+        mov ax, A_MSG
+        cmp ax, WM_INITDIALOG
+        jne .c
+        push word [sizeDlg]
+        push IDC_BHEIGHT
+        push word [barHset]
+        push 0
+        api USER, SetDlgItemInt
+        push word [sizeDlg]
+        push IDC_BWIDTH
+        push word [barWset]
+        push 0
+        api USER, SetDlgItemInt
+        jmp .true
+.c:     cmp ax, WM_COMMAND
+        jne .f
+        mov ax, A_WPARAM
+        cmp ax, IDC_BAUTO
+        jne .c1
+        push word [sizeDlg]             ; Automatic: both 0
+        push IDC_BHEIGHT
+        push 0
+        push 0
+        api USER, SetDlgItemInt
+        push word [sizeDlg]
+        push IDC_BWIDTH
+        push 0
+        push 0
+        api USER, SetDlgItemInt
+        jmp .true
+.c1:    cmp ax, IDCANCEL
+        jne .c2
+        push word [sizeDlg]
+        push 0
+        api USER, EndDialog
+        jmp .true
+.c2:    cmp ax, IDOK
+        jne .true
+        push word [sizeDlg]
+        push IDC_BHEIGHT
+        push 0
+        push 0
+        push 0
+        api USER, GetDlgItemInt
+        mov si, ax
+        or ax, ax
+        jz .h
+        cmp ax, MINH
+        jb .badh
+        cmp ax, MAXH
+        jbe .h
+.badh:  mov ax, IDC_BHEIGHT
+        jmp .bad
+.h:     push word [sizeDlg]
+        push IDC_BWIDTH
+        push 0
+        push 0
+        push 0
+        api USER, GetDlgItemInt
+        mov di, ax
+        or ax, ax
+        jz .ok
+        cmp ax, MINW
+        jb .badw
+        push SM_CXSCREEN
+        api USER, GetSystemMetrics
+        cmp di, ax
+        jbe .ok
+.badw:  mov ax, IDC_BWIDTH
+.bad:   push word [sizeDlg]             ; out of range: beep, select it
+        push ax
+        api USER, GetDlgItem
+        push ax
+        push ax
+        api USER, SetFocus
+        pop ax
+        push ax
+        push EM_SETSEL
+        push 0
+        push 7FFFh                      ; select it all
+        push 0
+        api USER, SendMessage
+        push 0
+        api USER, MessageBeep
+        jmp .true
+.ok:    mov [barHset], si
+        mov [barWset], di
+        mov bx, sz_BarHeight
+        mov ax, si
+        call SaveInt
+        mov bx, sz_BarWidth
+        mov ax, di
+        call SaveInt
+        push word [sizeDlg]
+        push 1
+        api USER, EndDialog
+        call ApplySize
+.true:  mov ax, 1
+        jmp .ret
+.f:     xor ax, ax
 .ret:   CBEXIT 10
 
 FavDlgProc:
@@ -4594,6 +5692,12 @@ Main:
         api KERNEL, MakeProcInstance
         mov [lpApp], ax
         mov [lpApp+2], dx
+        push cs                         ; thunk for the menu hook
+        push MsgFilterProc
+        push word [hInst]
+        api KERNEL, MakeProcInstance
+        mov [lpHook], ax
+        mov [lpHook+2], dx
 
         push word [hwndBar]
         push TIMER_ID

@@ -2,7 +2,7 @@
 """MKNE.PY - link NASM output into a Windows 3.1 (NE) executable.
 
 Usage:  python3 MKNE.PY DESKPOP     (expects DESKPOP.BIN + DESKPOP.MAP)
-        python3 MKNE.PY SETUP
+        python3 MKNE.PY DPSETUP
 
 The NASM source has three sections: .text (one moveable code segment),
 .data (the automatic data segment) and .bss (zero-filled tail of DGROUP).
@@ -101,6 +101,18 @@ ADDFAV = dialog(36, 36, 232, 84, "Add to Favourites", [
     button("&Browse...", 132, 172, 62, 52, 14),
 ])
 
+BARSIZE = dialog(40, 40, 200, 92, "Bar Size", [
+    ltext("Bar &height (pixels):", -1, 8, 10, 90, 8),
+    edit(140, 100, 8, 40, 12),
+    ltext("Bar &width (pixels):", -1, 8, 28, 90, 8),
+    edit(141, 100, 26, 40, 12),
+    ltext("0 = automatic: height to fit the text, width of the screen. "
+          "Height 12-120.", -1, 8, 44, 184, 18),
+    button("OK", 1, 8, 70, 56, 14, default=True),
+    button("&Automatic", 142, 72, 70, 56, 14),
+    button("Cancel", 2, 136, 70, 56, 14),
+])
+
 SETUPDLG = dialog(40, 40, 232, 140, "DeskPop Setup", [
     ltext("Install DeskPop in this &folder:", -1, 8, 8, 160, 8),
     edit(201, 8, 19, 216, 12),
@@ -120,11 +132,12 @@ PROGRAMS = {
     "DESKPOP": dict(
         desc="DeskPop 1.0 - desktop menu and top bar for Windows 3.1",
         exports=["BarProc", "DeskProc", "AppProc", "RunDlgProc",
-                 "EditDlgProc", "FavDlgProc"],
+                 "EditDlgProc", "FavDlgProc", "SizeDlgProc",
+                 "MsgFilterProc"],
         icon="DESKPOP", dialogs={"RUNDLG": RUNDLG, "EDITMENU": EDITMENU,
-                                 "ADDFAV": ADDFAV},
+                                 "ADDFAV": ADDFAV, "BARSIZE": BARSIZE},
         heap=1024, stack=8192),
-    "SETUP": dict(
+    "DPSETUP": dict(
         desc="DeskPop Setup",
         exports=["SetupDlgProc"],
         icon="SETUP", dialogs={"SETUPDLG": SETUPDLG},
