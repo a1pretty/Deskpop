@@ -1,4 +1,4 @@
-DeskPop 1.0 - pop-up desktop menu and top bar for Windows 3.1
+DeskPop 1.1 - pop-up desktop menu and top bar for Windows 3.1
 ==============================================================
 
 DeskPop is a small 16-bit Windows 3.1 program that keeps your programs
@@ -26,18 +26,43 @@ WHAT IT DOES
    [  ]      Minimise every window on this desktop.  Click again to bring
              them back.
 
+BAR SIZE
+--------
+Menu > Bar Size... sets the bar's height and width in pixels.  0 means
+automatic: tall enough for the text, as wide as the screen.  Height can
+be 12 to 120; a narrower bar starts at the left of the screen.  The
+change shows at once and is kept in DESKPOP.INI (BarHeight=, BarWidth=).
+
 GROUPS
 ------
-Menu > Groups has a submenu for every Program Manager group, with the
-same programs.  They run just as from Program Manager: in their working
-directory, minimised if set so.  DeskPop reads the groups from
-PROGMAN.INI and the .GRP files each time you open the menu, so groups
-you change in Program Manager show up straight away.
+Menu > Groups has a submenu for every Program Manager group, with all
+of its programs.  DeskPop copies them into DESKPOP.INI the first time it
+starts (one [Group: name] section per group, listed in [Groups]), so they
+are DeskPop's own menus: you can change them freely and Program Manager's
+files are never touched.  Programs keep their working directory and
+"run minimised" setting.
+
+Groups > Import from Program Manager... copies the groups again, as they
+are now in Program Manager.  This replaces the Groups menus, so changes
+you made to them are lost (DeskPop asks first).
+
+RIGHT-CLICK A PROGRAM IN A MENU
+-------------------------------
+Right-click any program in a DeskPop menu (Groups, Favourites, Menu, the
+desktop menu) for:
+   Run
+   Add to Favourites
+   Copy to  > a group      (adds it to that group too)
+   Move to  > a group      (moves it there)
+   Delete                  (asks first)
+Copy and Move list the groups in Menu > Groups; the program's own group
+is greyed.
 
 FAVOURITES
 ----------
 Your favourites are in Menu > Favourites and at the top of the desktop
 right-click menu.  To add one:
+ - right-click a program in any menu (e.g. in Groups) > Add to Favourites,
  - right-click a running program's title bar > Add to Favourites, or
  - Favourites > Add to Favourites... and type a title and a command (or
    Browse... for the program).
@@ -59,7 +84,8 @@ desktop's number on the bar to go there; the moved window is in front.
 MENUS
 -----
 Click a menu (or right-click the desktop) and let go: the menu stays
-open until you choose something or click somewhere else.  Esc closes it.
+open until you choose something or click somewhere else.  Esc closes it,
+and so does clicking the same title on the bar again.
 
 EDITING THE MENUS
 -----------------
@@ -83,7 +109,7 @@ DESKPOP.INI.  Built-in commands:
 WHAT IS IN THE ZIP
 ------------------
  DESKPOP.EXE   the program, ready to run (12 KB)
- SETUP.EXE     the installer, ready to run (6 KB)
+ DPSETUP.EXE   the installer, ready to run (6 KB)
  DESKPOP.INI   example menus, with the format explained
  README.TXT    this file
  SOURCE\ASM    the assembly source the two EXEs are built from
@@ -94,8 +120,8 @@ NASM and Python 3:  sh SOURCE/ASM/BUILD.SH
 
 INSTALLING
 ----------
-Copy DESKPOP.EXE, SETUP.EXE, DESKPOP.INI and README.TXT to one folder (a
-floppy is fine) and run SETUP.EXE from Windows (File > Run in Program
+Copy DESKPOP.EXE, DPSETUP.EXE, DESKPOP.INI and README.TXT to one folder (a
+floppy is fine) and run DPSETUP.EXE from Windows (File > Run in Program
 Manager).  Setup:
  - copies DeskPop to the folder you choose (default C:\DESKPOP); an
    existing DESKPOP.INI there is kept, so your menus survive an update;
@@ -109,7 +135,7 @@ Manager).  Setup:
  - writes RESTORE.BAT in the DeskPop folder;
  - restarts Windows if the box is ticked.
 
-Run SETUP.EXE again and press Uninstall to put the old shell= back and
+Run DPSETUP.EXE again and press Uninstall to put the old shell= back and
 take DeskPop out of load=.  Program Manager is still on your Menu, so
 you can start Setup from there.
 
@@ -132,7 +158,8 @@ GOOD TO KNOW
    bar.  With FixMaximized=1 (default) DeskPop moves the active window
    down within a second so its title bar is always visible (maximised
    windows are shortened to fit).  Set it to 0 to turn this off.
-   If a title bar is ever hidden: Alt+Space, M, arrow keys, Enter.
+   If a title bar is ever hidden: Alt+Space, M, arrow keys, Enter.
+
  - Menu bars on the top bar: a program that changes its own menus while
    running (recent-file lists, some MDI programs) may not show those
    changes, and a few programs may grey or tick items wrongly.  Put such
